@@ -17,11 +17,14 @@
     exCache: new Map(),
     exPick: new Map(),
     exFilter: new Map(),
+    tryState: new Map(),
+    envs: { active: null, list: [], timeoutS: 30, ...load('envs', {}) },
+    invokeCfg: null,
     favMeta: load('favMeta', {}),
     exAlive: null,
     showAll: null,
     kb: -1,
-    ui: { exDir: 'request', dir: 'request', soap: null, left: 'sample', right: 'json', fieldFilter: '', svcTab: 'ops', specFmt: 'yaml', srcFile: null },
+    ui: { tryl: 'xml', exDir: 'request', dir: 'request', soap: null, left: 'sample', right: 'json', fieldFilter: '', svcTab: 'ops', specFmt: 'yaml', srcFile: null },
   };
 
   const $ = (sel, root = document) => root.querySelector(sel);
@@ -209,6 +212,7 @@
     const [p, qs] = location.hash.replace(/^#/, '').split('?');
     const parts = (p || '/').split('/').filter(Boolean).map(decodeURIComponent);
     const params = new URLSearchParams(qs || '');
+    if (parts[0] === 'settings') return { view: 'settings' };
     if (parts[0] !== 's' || !parts[1]) return { view: 'home' };
     const r = { view: 'service', id: parts[1], params };
     if (parts[2] === 'op' && parts[3]) Object.assign(r, { view: 'op', op: parts[3] });
@@ -689,6 +693,7 @@
             : S.ui.right === 'yaml' ? codeBlock(specYaml, 'yaml') : codeBlock(specJson, 'json') })}
       </div>
       <section id="ex-section" class="ex-section"></section>
+      <section id="try-section" class="ex-section try-section"></section>
     </div>`;
     main().innerHTML = html;
     afterFields(focus);
@@ -699,6 +704,7 @@
       S.exFilter.delete(exKey());
     }
     renderExamples();
+    renderTry();
     if (wantEx) setTimeout(() => $('#examples')?.scrollIntoView({ behavior: 'smooth' }), 400);
   }
 
@@ -867,6 +873,222 @@
   }
 
 
+  /* ---------- environments (Settings) ---------- */
+  const saveEnvs = () => { save('envs', S.envs); renderEnvPill(); };
+  const activeEnv = () => S.envs.list.find((e) => e.id === S.envs.active) || null;
+  const newEnv = (o = {}) => ({ id: `e${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, name: '', url: '', keepPath: true, insecure: false, headers: '', ...o });
+  const envLabel = (e) => (e ? e.name.trim() || e.url.trim() || 'Unnamed environment' : 'No environment');
+  function invokeCfg() {
+    if (!S.invokeCfg) S.invokeCfg = api('/api/invoke/config').catch(() => { S.invokeCfg = null; return { enabled: false, unreachable: true, allowedHosts: [] }; });
+    return S.invokeCfg;
+  }
+  function renderEnvPill() {
+    const p = $('#env-pill span');
+    if (p) p.textContent = envLabel(activeEnv());
+  }
+
+  async function renderSettings() {
+    const seq = renderSeq;
+    const cfg = await invokeCfg();
+    if (seq !== renderSeq) return;
+    const act = S.envs.active;
+    const card = (e) => `<div class="card env${e.id === act ? ' on' : ''}" data-env="${e.id}">
+        <div class="env-h">
+          <label class="env-pick" title="Send Try it calls here"><input type="radio" name="env-active" value="${e.id}" ${e.id === act ? 'checked' : ''}><span>${e.id === act ? 'Active' : 'Use'}</span></label>
+          <input class="env-name" data-k="name" value="${esc(e.name)}" placeholder="Name, e.g. SIT" aria-label="Environment name">
+          <button class="btn sm" data-env-del="${e.id}">Remove</button>
+        </div>
+        <label class="fld"><span>Server URI</span><input data-k="url" value="${esc(e.url)}" placeholder="https://sit-soa.example.com:8443" spellcheck="false" autocomplete="off"></label>
+        <div class="env-opts">
+          <label><input type="checkbox" data-k="keepPath" ${e.keepPath ? 'checked' : ''}> Append each service's WSDL endpoint path <span class="hint">(e.g. /shipping/v1 from soap:address)</span></label>
+          <label><input type="checkbox" data-k="insecure" ${e.insecure ? 'checked' : ''}> Allow self-signed certificates</label>
+        </div>
+        <label class="fld"><span>Headers sent with every call <i>one per line, Name: value</i></span><textarea data-k="headers" rows="2" spellcheck="false" placeholder="Authorization: Basic …&#10;X-Client-Id: contract-hub">${esc(e.headers)}</textarea></label>
+      </div>`;
+    const where = cfg.unreachable ? '' : cfg.allowedHosts.length ? `This server may only call: <code>${cfg.allowedHosts.map(esc).join('</code>, <code>')}</code> (INVOKE_ALLOWED_HOSTS).`
+      : 'Any host can be called; set <code>INVOKE_ALLOWED_HOSTS</code> on the server to restrict this.';
+    main().innerHTML = `<div class="page settings">
+      <div class="crumbs"><a href="#/">Catalogue</a><span>/</span><span>Settings</span></div>
+      <div class="title-row"><h1>Settings</h1></div>
+      <p class="sub">Servers that <b>Try it</b> sends requests to. Saved in this browser only, so header values such as tokens stay on this machine and the Contract Hub server that relays the call.</p>
+      ${!cfg.enabled ? `<div class="card try-err">${cfg.unreachable ? 'Could not reach the Contract Hub server.' : 'Calling services is turned off on this server (<code>INVOKE_ENABLED=false</code>).'}</div>` : ''}
+      <div class="section-h"><h2>Environments</h2><span class="c">${S.envs.list.length} configured</span>
+        <div class="row-actions"><button class="btn sm" data-env-mock>Add built-in mock</button><button class="btn sm primary" data-env-add>Add environment</button></div></div>
+      <div class="env-list">
+        <label class="card env env-none${act ? '' : ' on'}"><span class="env-pick"><input type="radio" name="env-active" value="" ${act ? '' : 'checked'}><span>${act ? 'Use' : 'Active'}</span></span>
+          <span><b>No environment</b><span class="hint"> · call the endpoint address declared in each WSDL as is</span></span></label>
+        ${S.envs.list.map(card).join('')}
+      </div>
+      <div class="section-h"><h2>Calls</h2></div>
+      <div class="card env">
+        <label class="fld narrow"><span>Timeout (seconds)</span><input type="number" id="set-timeout" min="1" max="${Math.round((cfg.maxTimeoutMs || 30000) / 1000)}" value="${S.envs.timeoutS}"></label>
+        <p class="hint">Calls are sent by the Contract Hub server, not by your browser, so they work without CORS and reach whatever the server can reach. ${where}
+          ${cfg.inDocker ? 'Contract Hub runs in Docker: use <code>host.docker.internal</code> instead of <code>localhost</code> for services on your machine.' : ''}
+          The built-in mock answers every operation with its generated sample response.</p>
+      </div>
+    </div>`;
+  }
+
+  /* ---------- Try it: live calls through /invoke ---------- */
+  const stripSampleComments = (x) => String(x || '').replace(/^[ \t]*<!--[\s\S]*?-->[ \t]*\r?\n/gm, '');
+  function tryDefaults(d, op, mode, v) {
+    const env = activeEnv();
+    const ep = d.endpoints.find((e) => e.soapVersion === v && e.address) || d.endpoints.find((e) => e.address);
+    const addr = ep ? ep.address : '';
+    let base = addr;
+    if (env && env.url.trim()) {
+      let p = '';
+      if (env.keepPath && addr) { try { p = new URL(addr).pathname.replace(/\/+$/, ''); } catch { /* relative address */ } }
+      base = env.url.trim().replace(/\/+$/, '') + p;
+    }
+    const url = !base ? '' : mode === 'json' ? base.replace(/\/+$/, '') + op.path : base;
+    const h = mode === 'json' ? ['Content-Type: application/json', 'Accept: application/json']
+      : v === '1.2' ? [`Content-Type: application/soap+xml; charset=utf-8${op.soapAction ? `; action="${op.soapAction}"` : ''}`]
+        : ['Content-Type: text/xml; charset=utf-8', `SOAPAction: "${op.soapAction || ''}"`];
+    if (env && env.headers.trim()) h.push(env.headers.trim());
+    const body = mode === 'json' ? (op.samples.json.request == null ? '' : JSON.stringify(op.samples.json.request, null, 2))
+      : stripSampleComments((op.samples.soap[v] || {}).request || '');
+    return { url, headers: h.join('\n'), body, envId: env ? env.id : '', v, envSig: env ? JSON.stringify([env.url, env.keepPath, env.headers]) : '' };
+  }
+  function tryState() {
+    const { d, op } = S.exCtx;
+    const versions = Object.keys(op.samples.soap);
+    const v = versions.includes(S.ui.soap) ? S.ui.soap : versions[0];
+    const key = exKey();
+    let st = S.tryState.get(key);
+    if (!st) { st = { mode: 'soap', bodyEdited: false }; Object.assign(st, tryDefaults(d, op, st.mode, v)); S.tryState.set(key, st); }
+    const def = tryDefaults(d, op, st.mode, v);
+    // environment or SOAP version changed elsewhere: follow it, keeping a body the user has edited
+    if (st.envId !== def.envId || st.envSig !== def.envSig || st.v !== def.v) {
+      Object.assign(st, { url: def.url, headers: def.headers, envId: def.envId, envSig: def.envSig });
+      if (!st.bodyEdited || st.v !== def.v) { st.body = def.body; st.bodyEdited = false; }
+      st.v = def.v;
+    }
+    return st;
+  }
+  function resetTry(mode) {
+    const { d, op } = S.exCtx;
+    const st = tryState();
+    if (mode) st.mode = mode;
+    Object.assign(st, tryDefaults(d, op, st.mode, st.v), { bodyEdited: false, resp: null, err: null });
+  }
+
+  async function renderTry() {
+    const host = $('#try-section');
+    if (!host || !S.exCtx) return;
+    const seq = renderSeq;
+    const cfg = await invokeCfg();
+    if (seq !== renderSeq || !$('#try-section')) return;
+    const { op } = S.exCtx;
+    const st = tryState();
+    const env = activeEnv();
+    const opts = [['', 'No environment (WSDL address)'], ...S.envs.list.map((e) => [e.id, envLabel(e)])];
+    host.innerHTML = `<div class="section-h" id="try"><h2>Try it</h2><span class="c">Send a live ${st.mode === 'json' ? 'JSON' : `SOAP ${esc(st.v)}`} request${env ? ` to ${esc(envLabel(env))}` : ''}</span></div>
+      <div class="card try">
+        <div class="try-top">
+          <div class="seg" data-tryseg>${[['soap', `SOAP ${esc(st.v)}`], ['json', 'JSON (REST facade)']].map(([k, l]) => `<button data-v="${k}" class="${st.mode === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+          <label class="try-env"><span>Environment</span><select id="try-env">${opts.map(([k, l]) => `<option value="${k}" ${k === (env ? env.id : '') ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
+          <a class="btn sm" href="#/settings">Settings</a>
+          <div class="try-acts">
+            <button class="btn sm" data-try="example" ${op.exampleCount ? '' : 'disabled'} title="${op.exampleCount ? 'Replace the body with the request of the example selected above' : 'No logged examples for this operation'}">Use selected example</button>
+            <button class="btn sm" data-try="reset" title="Restore URL, headers and body generated from the spec">Reset to sample</button>
+          </div>
+        </div>
+        <div class="try-url"><span class="method">POST</span><input id="try-url" value="${esc(st.url)}" placeholder="https://host:port/path" spellcheck="false" autocomplete="off" aria-label="Request URL">
+          <button class="btn primary" data-try="send" id="try-send" ${cfg.enabled ? '' : 'disabled'} title="Send (Ctrl/⌘ + Enter)">${st.busy ? 'Sending…' : 'Send'}</button></div>
+        ${!cfg.enabled ? `<div class="note try-hint">${cfg.unreachable ? 'Could not reach the Contract Hub server.' : 'Calling services is turned off on this server (INVOKE_ENABLED=false).'}</div>`
+          : !st.url ? '<div class="note try-hint">No server URI yet: add an environment in <a href="#/settings">Settings</a>, or type a full URL above.</div>' : ''}
+        <div class="try-io">
+          <label class="fld"><span>Headers <i>one per line, Name: value</i></span><textarea id="try-headers" rows="3" spellcheck="false">${esc(st.headers)}</textarea></label>
+          <label class="fld"><span>Body <i>${st.mode === 'json' ? 'JSON' : 'SOAP envelope'}${st.bodyEdited ? ' · edited' : ' · generated from the spec'}</i></span><textarea id="try-body" rows="18" spellcheck="false">${esc(st.body)}</textarea></label>
+        </div>
+      </div>
+      <div id="try-result"></div>`;
+    renderTryResult();
+  }
+
+  function renderTryResult() {
+    const host = $('#try-result');
+    if (!host || !S.exCtx) return;
+    const st = tryState();
+    const btn = $('#try-send');
+    if (btn && S.invokeCfg) { btn.textContent = st.busy ? 'Sending…' : 'Send'; btn.classList.toggle('busy', !!st.busy); }
+    if (st.err) { host.innerHTML = `<div class="card try-err"><b>Request failed.</b> ${esc(st.err)}</div>`; return; }
+    const r = st.resp;
+    if (!r) { host.innerHTML = ''; return; }
+    const ok = r.status >= 200 && r.status < 300 && !r.fault;
+    const badge = `<span class="badge ${ok ? 'ok' : r.fault ? 'warn' : 'err'}">${r.status} ${esc(r.fault ? 'SOAP fault' : r.statusText)}</span>`;
+    const kb = r.size < 1024 ? `${r.size} B` : `${(r.size / 1024).toFixed(1)} kB`;
+    const hdrs = Object.entries(r.headers || {});
+    const v = r.view || {};
+    const left = S.ui.tryl === 'headers' ? 'headers' : 'xml';
+    const leftBody = left === 'headers'
+      ? `<table class="fields"><thead><tr><th>Header</th><th>Value</th></tr></thead><tbody>${hdrs.map(([k, x]) => `<tr><td><code>${esc(k)}</code></td><td>${esc([].concat(x).join(', '))}</td></tr>`).join('')}</tbody></table>`
+      : v.xml ? codeBlock(v.xml, 'xml') : r.body ? codeBlock(r.body, 'text') : '<div class="note">Empty body</div>';
+    S.copy = { ...(S.copy || {}), tryl: left === 'headers' ? hdrs.map(([k, x]) => `${k}: ${[].concat(x).join(', ')}`).join('\n') : v.xml || r.body, tryr: v.json };
+    host.innerHTML = `<div class="meta ex-meta try-meta">${badge}
+        <span><b>Duration</b><code>${r.durationMs} ms</code></span>
+        <span><b>Size</b><code>${kb}</code></span>
+        <span><b>URL</b><code>${esc(r.url)}</code></span>
+        ${st.sentAt ? `<span><b>Sent</b><code>${esc(st.sentAt.toLocaleTimeString())}</code></span>` : ''}
+        ${r.headers && r.headers['x-contract-hub-mock'] ? '<span class="badge">mock</span>' : ''}
+        ${r.truncated ? '<span class="ex-note">Body cut at 5 MB</span>' : ''}
+        ${v.note ? `<span class="ex-note">${esc(v.note)}</span>` : ''}
+      </div>
+      <div class="split">
+        ${pane({ id: 'tryl', label: 'WSDL · SOAP', tabs: [['xml', 'Response XML'], ['headers', `Headers (${hdrs.length})`]], active: left, plain: left === 'headers', body: leftBody })}
+        ${pane({ id: 'tryr', label: 'OpenAPI 3.0', cls: 'oas', tabs: [['json', 'Response JSON']], active: 'json',
+          body: v.json ? codeBlock(v.json, 'json') : `<div class="note">${esc(v.note || 'The response is not XML or JSON')}</div>` })}
+      </div>`;
+  }
+
+  async function sendTry() {
+    if (!S.exCtx) return;
+    const st = tryState();
+    if (st.busy) return;
+    const { d, op } = S.exCtx;
+    const key = exKey();
+    const headers = {};
+    for (const line of st.headers.split(/\r?\n/)) {
+      const m = line.match(/^\s*([^:#\s][^:]*?)\s*:\s*(.*)$/);
+      if (m) headers[m[1]] = m[2].trim();
+    }
+    const env = activeEnv();
+    Object.assign(st, { busy: true, err: null });
+    renderTryResult();
+    try {
+      st.resp = await api(`/api/services/${enc(d.id)}/operations/${enc(op.name)}/invoke`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: st.url.trim(), method: 'POST', headers, body: st.body, soapVersion: st.v,
+          timeoutMs: (Number(S.envs.timeoutS) || 30) * 1000, insecure: !!(env && env.insecure) }),
+      });
+      st.sentAt = new Date();
+    } catch (e) {
+      st.resp = null;
+      st.err = e.message;
+    }
+    st.busy = false;
+    if (S.exCtx && exKey() === key) {
+      renderTryResult();
+      $('#try-result')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }
+
+  async function useExampleInTry() {
+    const { d, op } = S.exCtx;
+    const id = S.exPick.get(exKey());
+    if (!id) { toast('Select an example above first', true); return; }
+    try {
+      const ex = await exCached(`/api/services/${enc(d.id)}/operations/${enc(op.name)}/examples/${id}?v=${S.cat.version}`);
+      const st = tryState();
+      const text = st.mode === 'json' ? ex.request.json : ex.request.xml;
+      if (!text) { toast(`That example has no ${st.mode === 'json' ? 'JSON' : 'XML'} request`, true); return; }
+      Object.assign(st, { body: text, bodyEdited: true });
+      renderTry();
+      toast(`Loaded the request from ${exTime(ex.requestTime) || `row ${ex.row}`}`);
+    } catch (e) { toast(`Could not load the example: ${e.message}`, true); }
+  }
+
   async function renderEl(r) {
     const d = await detail(r.id);
     const el = (d.elements || []).find((e) => e.name === r.el);
@@ -925,6 +1147,7 @@
     const r = parseRoute();
     try {
       if (r.view === 'home') renderHome();
+      else if (r.view === 'settings') await renderSettings();
       else if (!S.svcMeta.has(r.id)) {
         main().innerHTML = `<div class="page"><p class="note">Service <b>${esc(r.id)}</b> is no longer in the catalogue. <a href="#/">Back to catalogue</a></p></div>`;
       } else if (r.view === 'service') await renderService(r);
@@ -953,6 +1176,14 @@
     } else if (e.key === 'Enter') {
       const t = items[Math.max(0, S.kb)];
       if (t) location.hash = t.getAttribute('href');
+    }
+  });
+  main().addEventListener('keydown', (e) => {
+    if (!S.exCtx || !e.target.closest('.try')) return;
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); sendTry(); return; }
+    if (e.key === 'Tab' && e.target.id === 'try-body' && !e.shiftKey) {
+      e.preventDefault();
+      document.execCommand('insertText', false, '   ');
     }
   });
   document.addEventListener('keydown', (e) => {
@@ -1003,6 +1234,44 @@
   }, true);
 
   main().addEventListener('click', async (e) => {
+    const tb = e.target.closest('[data-try]');
+    if (tb && !tb.disabled && S.exCtx) {
+      if (tb.dataset.try === 'send') sendTry();
+      else if (tb.dataset.try === 'reset') { resetTry(); renderTry(); }
+      else if (tb.dataset.try === 'example') useExampleInTry();
+      return;
+    }
+    const tSeg = e.target.closest('[data-tryseg] button');
+    if (tSeg && S.exCtx) { if (tryState().mode !== tSeg.dataset.v) { resetTry(tSeg.dataset.v); renderTry(); } return; }
+    const tTab = e.target.closest('#try-result [data-pane] button');
+    if (tTab) { if (tTab.parentElement.dataset.pane === 'tryl') { S.ui.tryl = tTab.dataset.v; renderTryResult(); } return; }
+    if (e.target.closest('[data-env-add]')) {
+      const n = newEnv({ name: `Environment ${S.envs.list.length + 1}` });
+      S.envs.list.push(n);
+      if (!S.envs.active) S.envs.active = n.id;
+      saveEnvs();
+      await renderSettings();
+      $(`[data-env="${n.id}"] [data-k="url"]`)?.focus();
+      return;
+    }
+    if (e.target.closest('[data-env-mock]')) {
+      const cfg = await invokeCfg();
+      let m = S.envs.list.find((x) => x.url === cfg.mockUrl);
+      if (!m) { m = newEnv({ name: 'Mock (built-in)', url: cfg.mockUrl || `${location.origin}/mock`, keepPath: false }); S.envs.list.push(m); }
+      S.envs.active = m.id;
+      saveEnvs();
+      renderSettings();
+      toast('Mock environment is active');
+      return;
+    }
+    const del = e.target.closest('[data-env-del]');
+    if (del) {
+      S.envs.list = S.envs.list.filter((x) => x.id !== del.dataset.envDel);
+      if (!activeEnv()) S.envs.active = null;
+      saveEnvs();
+      renderSettings();
+      return;
+    }
     const exNav = e.target.closest('[data-ex]');
     if (exNav && !exNav.disabled && S.exCtx) {
       const opts = [...$('#ex-pick').options];
@@ -1055,6 +1324,21 @@
   });
   main().addEventListener('input', (e) => {
     if (e.target.id === 'field-filter') { S.ui.fieldFilter = e.target.value; applyFieldFilter(); }
+    if (S.exCtx && ['try-url', 'try-headers', 'try-body'].includes(e.target.id)) {
+      const st = tryState();
+      if (e.target.id === 'try-url') { st.url = e.target.value; $('.try-hint')?.remove(); }
+      if (e.target.id === 'try-headers') st.headers = e.target.value;
+      if (e.target.id === 'try-body') {
+        st.body = e.target.value;
+        if (!st.bodyEdited) { st.bodyEdited = true; const i = e.target.closest('.fld').querySelector('i'); if (i) i.textContent = i.textContent.replace('generated from the spec', 'edited'); }
+      }
+    }
+    const envEl = e.target.closest('[data-env]');
+    if (envEl && e.target.dataset.k && e.target.type !== 'checkbox') {
+      const x = S.envs.list.find((y) => y.id === envEl.dataset.env);
+      if (x) { x[e.target.dataset.k] = e.target.value; saveEnvs(); }
+    }
+    if (e.target.id === 'set-timeout') { const n = Math.max(1, Math.round(Number(e.target.value) || 30)); S.envs.timeoutS = n; saveEnvs(); }
     if (e.target.id === 'ex-q' && S.exCtx) {
       clearTimeout(S.exQTimer);
       const value = e.target.value;
@@ -1064,6 +1348,13 @@
   main().addEventListener('change', (e) => {
     if (e.target.id === 'src-file') { S.ui.srcFile = e.target.value; render(); }
     if (e.target.id === 'ex-pick' && S.exCtx) { S.exPick.set(exKey(), e.target.value); renderExampleBody(); }
+    if (e.target.id === 'try-env' && S.exCtx) { S.envs.active = e.target.value || null; saveEnvs(); renderTry(); }
+    if (e.target.name === 'env-active') { S.envs.active = e.target.value || null; saveEnvs(); renderSettings(); }
+    const envEl = e.target.closest('[data-env]');
+    if (envEl && e.target.type === 'checkbox' && e.target.dataset.k) {
+      const x = S.envs.list.find((y) => y.id === envEl.dataset.env);
+      if (x) { x[e.target.dataset.k] = e.target.checked; saveEnvs(); }
+    }
     if (e.target.id === 'ex-exact' && S.exCtx) { S.exFilter.set(exKey(), { ...exFilter(), exact: e.target.checked }); renderExampleBody(); }
     if (e.target.id === 'ex-status' && S.exCtx) { S.exFilter.set(exKey(), { ...exFilter(), status: e.target.value }); renderExampleBody(); }
   });
@@ -1164,6 +1455,7 @@
   }
 
   (async () => {
+    renderEnvPill();
     try {
       await refresh();
       render();

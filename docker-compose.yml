@@ -6,4 +6,10 @@ services:
     volumes:
       - ./catalogue:/app/catalogue
       - ./logs:/app/logs:ro
+    # lets "Try it" reach services running on your machine as host.docker.internal (needed on Linux)
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    # environment:
+    #   INVOKE_ALLOWED_HOSTS: "*.example.com,host.docker.internal"   # restrict which hosts Try it may call
+    #   INVOKE_ENABLED: "false"                                       # turn Try it off
     restart: unless-stopped

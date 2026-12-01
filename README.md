@@ -70,6 +70,18 @@ Drop CSV (or TSV) exports of real calls into `logs/`. Each row is matched to an 
 
 Columns such as user, customer, IP and session IDs are never shown or sent to the browser. The payloads themselves are shown as logged, though, so anyone who can open Contract Hub can read them. `logs/` is ignored by git.
 
+## Try it
+
+Every operation has a **Try it** section under its examples, for sending a real request.
+
+- **Server URI:** set up environments once on the **Settings** page: click the environment button in the top bar. Each environment has a name, a server URI and headers sent with every call, such as `Authorization`. Pick the active one there or in Try it. Environments are saved in your browser only.
+- **URL:** by default the server URI replaces the host of the WSDL's `soap:address` and keeps its path. For example, `https://sit:8443` with `https://soa.acme-commerce.com/shipping/v1` gives `https://sit:8443/shipping/v1`. Untick **Append each service's WSDL endpoint path** to use the URI as is. **No environment** calls the WSDL address unchanged.
+- **Payload:** **SOAP** sends the sample envelope generated from the spec, with `Content-Type` and `SOAPAction` set. **JSON** posts the sample JSON to the REST facade path, for services behind a REST gateway. The URL, headers and body can all be edited. **Use selected example** loads the request of the example picked above, and **Reset to sample** starts again.
+- **Send** (or Ctrl/⌘ + Enter) shows the status, time, size and headers. The response appears as XML and JSON side by side, like the examples.
+- **Built-in mock:** on Settings, **Add built-in mock** adds an environment that answers every operation with its sample response. Use it to try things without a backend.
+
+Calls are sent by the Contract Hub server, not your browser, so CORS doesn't get in the way. Anyone who can open Contract Hub can make it call any host it can reach, so set `INVOKE_ALLOWED_HOSTS` on shared installs. In Docker, use `host.docker.internal` instead of `localhost` for services on your machine. Tick **Allow self-signed certificates** for test servers with their own certificates.
+
 ## Favorites
 
 Click the ☆ next to any service, operation, element or logged example to pin it. Favorites appear at the top of the sidebar and on the dashboard. They are saved in your browser, so each person keeps their own list.
@@ -101,6 +113,9 @@ npm run demo       # serves ./examples instead
 | `LOGS_DIR` | `./logs` | Folder of CSV/TSV call logs shown as examples |
 | `WATCH_INTERVAL` | `2000` | Fallback folder scan interval, in ms |
 | `MAX_UPLOAD_MB` | `20` | Upload size limit per file |
+| `INVOKE_ENABLED` | `true` | Set to `false` to turn off Try it |
+| `INVOKE_ALLOWED_HOSTS` | any | Hosts Try it may call, comma-separated; `*.example.com` covers subdomains |
+| `INVOKE_TIMEOUT_MS` | `30000` | Longest a Try it call may take |
 
 To use another port with Docker, change `"8090:8090"` in `docker-compose.yml` to, for example, `"9000:8090"`.
 
@@ -123,5 +138,8 @@ To use another port with Docker, change `"8090:8090"` in `docker-compose.yml` to
 | `GET /api/search?q=…&kind=field` | Search results |
 | `GET /api/services/:id/operations/:op/examples?q=…&status=…` | Logged examples (metadata), optionally filtered |
 | `GET /api/services/:id/operations/:op/examples/:n` | One example, rendered as XML and JSON |
+| `POST /api/services/:id/operations/:op/invoke` | Send a request: `{url, headers, body}`. Returns status, headers, body and XML/JSON views |
+| `GET /api/invoke/config` | Whether Try it is enabled, and the allowed hosts |
+| `POST /mock/…` | Built-in mock: the sample response for the operation the request targets |
 | `POST /api/upload` | Upload files (multipart `files`) |
 | `POST /api/rescan` | Force a rescan |

@@ -7,6 +7,7 @@ const yaml = require('js-yaml');
 const swaggerUiDist = require('swagger-ui-dist');
 const { Catalogue } = require('./lib/catalogue');
 const { renderPayload } = require('./lib/examples');
+const invoker = require('./lib/invoke');
 
 const PORT = Number(process.env.PORT) || 8090;
 const CATALOGUE_DIR = path.resolve(process.env.CATALOGUE_DIR || path.join(__dirname, 'catalogue'));
@@ -16,7 +17,7 @@ const LOGS_DIR = path.resolve(process.env.LOGS_DIR || path.join(__dirname, 'logs
 const catalogue = new Catalogue(CATALOGUE_DIR, { logsDir: LOGS_DIR }).start();
 const app = express();
 app.disable('x-powered-by');
-app.use(express.json());
+app.use(express.json({ limit: '6mb' }));
 
 const toYaml = (o) => yaml.dump(o, { noRefs: true, lineWidth: -1, quotingType: '"' });
 const notFound = (res, what) => res.status(404).json({ error: `${what} not found` });
@@ -128,6 +129,30 @@ app.get('/api/services/:id/operations/:op/examples/:n', (req, res) => {
   });
 });
 
+/* "Try it": send a request to a real endpoint through this server (browsers can't call SOAP services cross-origin). */
+app.get('/api/invoke/config', (req, res) => res.json(invoker.config()));
+
+app.post('/api/services/:id/operations/:op/invoke', async (req, res) => {
+  const hit = opOr404(req, res);
+  if (!hit) return;
+  const { e, op } = hit;
+  const b = req.body || {};
+  try {
+    const out = await invoker.invoke(b);
+    const type = String(out.headers['content-type'] || '');
+    const looksStructured = /xml|json/i.test(type) || /^\s*[<[{]/.test(out.body);
+    const rows = op.fields.response;
+    const soapVersion = b.soapVersion === '1.2' ? '1.2' : (e.soapVersions || [])[0] || '1.1';
+    const view = looksStructured && !/html/i.test(type)
+      ? renderPayload(out.body, { rows, soapVersion, rootName: rows[0] && rows[0].name, rootNs: rows[0] && rows[0].ns, what: 'Received' })
+      : { xml: null, json: null };
+    const fault = /<(?:[\w.-]+:)?Fault[\s>]/.test(out.body);
+    res.json({ ...out, view, fault });
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.message });
+  }
+});
+
 /** Raw source files, restricted to the catalogue directory. */
 app.get('/api/source', (req, res) => {
   const file = catalogue.resolveFile(String(req.query.path || ''));
@@ -174,6 +199,45 @@ app.post('/api/upload', upload.array('files'), (req, res) => {
 app.post('/api/rescan', (req, res) => res.json(catalogue.rebuild('manual rescan')));
 
 /* ------------------------------ UI ------------------------------ */
+
+/*
+ * Built-in mock: answers any SOAP or JSON call with the operation's generated sample response, so "Try it" can be
+ * exercised without a real backend. SOAP calls are matched by the body's root element (and SOAPAction when several
+ * operations share it); JSON calls by the REST facade path, e.g. POST /mock/ShippingService/GetShippingRates.
+ */
+const ENV11 = 'http://schemas.xmlsoap.org/soap/envelope/';
+const ENV12 = 'http://www.w3.org/2003/05/soap-envelope';
+const noComments = (x) => String(x || '').replace(/^[ \t]*<!--[\s\S]*?-->[ \t]*\r?\n/gm, '');
+function mockFault(res, v, code, message) {
+  const env = v === '1.2' ? ENV12 : ENV11;
+  const fault = v === '1.2'
+    ? `<soap:Fault><soap:Code><soap:Value>soap:Sender</soap:Value></soap:Code><soap:Reason><soap:Text xml:lang="en">${message}</soap:Text></soap:Reason></soap:Fault>`
+    : `<soap:Fault><faultcode>soap:Client</faultcode><faultstring>${message}</faultstring></soap:Fault>`;
+  res.status(code).type(v === '1.2' ? 'application/soap+xml; charset=utf-8' : 'text/xml; charset=utf-8')
+    .send(`<soap:Envelope xmlns:soap="${env}"><soap:Body>${fault}</soap:Body></soap:Envelope>`);
+}
+app.all(/^\/mock(\/.*)?$/, express.text({ type: () => true, limit: '6mb' }), (req, res) => {
+  res.set('X-Contract-Hub-Mock', 'sample-response');
+  const entries = [...catalogue.byId.values()];
+  const all = entries.flatMap((e) => e.operations.map((op) => ({ e, op })));
+  const body = typeof req.body === 'string' ? req.body : '';
+  const isJson = req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body);
+  if (!isJson && /<(?:[\w.-]+:)?Envelope[\s>]/.test(body)) {
+    const v = body.includes(ENV12) ? '1.2' : '1.1';
+    const m = body.match(/<(?:[\w.-]+:)?Body(?:\s[^>]*)?>\s*<(?:[\w.-]+:)?([\w.-]+)/);
+    const action = String(req.get('SOAPAction') || (String(req.get('Content-Type') || '').match(/action="?([^";]+)/) || [])[1] || '').replace(/^"|"$/g, '');
+    const cands = m ? all.filter((x) => x.op.inputElement === m[1]) : [];
+    const hit = cands.find((x) => action && x.op.soapAction === action) || cands[0];
+    if (!hit) return mockFault(res, v, 500, `Mock: no catalogued operation takes ${m ? m[1] : 'this body'}`);
+    const sample = (hit.op.samples.soap[v] || Object.values(hit.op.samples.soap)[0] || {}).response;
+    if (!sample) return res.status(202).end();
+    return res.type(v === '1.2' ? 'application/soap+xml; charset=utf-8' : 'text/xml; charset=utf-8').send(noComments(sample));
+  }
+  const hit = all.find((x) => x.op.path && req.path.toLowerCase().endsWith(x.op.path.toLowerCase()));
+  if (!hit) return res.status(404).json({ error: `Mock: no operation at ${req.path.replace(/^\/mock/, '') || '/'}; send a SOAP envelope or POST to a REST facade path` });
+  if (hit.op.samples.json.response == null) return res.status(202).end();
+  return res.json(hit.op.samples.json.response);
+});
 
 app.use('/vendor/swagger-ui', express.static(swaggerUiDist.getAbsoluteFSPath(), { index: false }));
 app.get('/docs/:id', (req, res) => {
